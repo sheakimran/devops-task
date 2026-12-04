@@ -1,0 +1,37 @@
+# python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+.venv/
+venv/
+
+# local secrets and env
+.env
+*.pem
+*.key
+
+# runtime artifacts from system_health.sh and the app
+health_log.txt
+health_log.txt.*
+*.log
+
+# terraform
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+override.tf
+override.tf.json
+
+# node (docker builds only)
+node_modules/
+
+# editor / os
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
