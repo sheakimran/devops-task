@@ -28,15 +28,15 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
-      - uses: actions/checkout$v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - uses: docker/setup-qemu-action$v3
+      - uses: docker/setup-qemu-action@v3
 
-      - uses: docker/setup-buildx-action$v3
+      - uses: docker/setup-buildx-action@v3
 
-      - uses: docker/login-action$v3
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -45,7 +45,7 @@ jobs:
       # Two tags per build: the commit SHA (immutable, used for deploys and
       # rollbacks) and 1.0.<run number> (readable semver, never 'latest' alone).
       - id: meta
-        uses: docker/metadata-action$v5
+        uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE }}
           tags: |
@@ -54,7 +54,7 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
 
-      - uses: docker/build-push-action$v6
+      - uses: docker/build-push-action@v6
         with:
           context: ./app
           platforms: linux/amd64,linux/arm64
@@ -75,10 +75,10 @@ jobs:
       name: staging
       url: ${{ vars.APP_URL }}
     steps:
-      - uses: actions/checkout$v4
+      - uses: actions/checkout@v4
 
       - name: configure AWS credentials (OIDC, no long-lived keys)
-        uses: aws-actions/configure-aws-credentials$v4
+        uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           role-session-name: gha-deploy
