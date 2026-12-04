@@ -44,8 +44,8 @@ spec:
                 name: app-secrets
                 optional: true
           env:
-            - name: APP_VERSION
-              value: "1.0.0"
+            # The version comes from the image itself (APP_VERSION build arg),
+            # so a rollout cannot report a version the binary does not carry.
             - name: POD_NAME
               valueFrom:
                 fieldRef:
