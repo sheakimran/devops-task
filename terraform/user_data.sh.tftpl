@@ -1,0 +1,44 @@
+#!/bin/bash
+# Bootstrap for the demo instance. Runs on first boot and whenever the module
+# changes user_data (user_data_replace_on_change = true).
+set -euo pipefail
+exec > >(tee -a /var/log/user-data.log) 2>&1
+
+dnf install -y docker
+systemctl enable --now docker
+
+# Send container stdout to CloudWatch Logs, which is the only AWS API this
+# instance needs besides the SSM channel.
+mkdir -p /etc/docker
+cat > /etc/docker/daemon.json <<'JSON'
+{
+  "log-driver": "awslogs",
+  "log-opts": {
+    "awslogs-group": "${log_group}",
+    "awslogs-region": "${region}",
+    "awslogs-stream": "app"
+  }
+}
+JSON
+systemctl restart docker
+
+docker pull "${image}"
+
+docker run -d --name app --restart=always \
+  -p "${app_port}:8080" \
+  -e ENVIRONMENT="${environment}" \
+  -e APP_VERSION="${app_version}" \
+  -e LOG_LEVEL=info \
+  "${image}"
+
+for _ in $(seq 1 30); do
+  if curl -fsS "http://127.0.0.1:${app_port}/health" >/dev/null 2>&1; then
+    echo "app is healthy"
+    exit 0
+  fi
+  sleep 2
+done
+
+echo "app did not become healthy in 60s" >&2
+docker logs app >&2 || true
+exit 1
