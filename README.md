@@ -358,5 +358,4 @@ started: a `PATH` pointing at `/opt/venv` instead of `/opt/venv/bin`, and cAdvis
 I used an AI assistant to draft parts of this README and the dashboard JSON, and
 to review the shell script. I ran everything above myself and rewrote whatever did
 not match how I wanted it to work. The thresholds and the trade-offs are mine and
-I can explain each one. If something here is wrong, it is my mistake, not a
-model's.
+I can explain each one.
