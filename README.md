@@ -17,8 +17,8 @@ The application is deliberately boring. Everything interesting is around it.
 ## 1. Run it
 
 Prerequisites: Docker with the Compose plugin, about 4 GB of free RAM, ports 8080
-and 3000 free. Python 3.12 only for tests, Terraform 1.6+ and kubectl + kind for
-steps 4 and 5.
+and 3000 free. Python 3.12 only for tests, Terraform 1.6+ and kubectl plus a local
+cluster (minikube or kind) for steps 4 and 5.
 
     git clone https://github.com/sheakimran/devops-task.git
     cd devops-task
@@ -71,7 +71,7 @@ To run the app alone: `docker compose up -d --build`.
 
 ## 3. Tests, linting, image
 
-    make test          # pytest, 5 tests
+    make test          # pytest, 6 tests
     make coverage      # 86% line coverage on app.py
     make lint          # ruff + shellcheck + hadolint
     make build size
@@ -209,7 +209,7 @@ flowchart LR
     cad[cAdvisor] --> prom
   end
 
-  k8s[kind cluster<br/>2 replicas + HPA] --> app
+  k8s[minikube or kind<br/>2 replicas + HPA] --> app
 ```
 
 Metrics path: app `/metrics` and the two exporters are scraped by Prometheus every
