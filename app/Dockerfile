@@ -25,7 +25,7 @@ LABEL org.opencontainers.image.title="devops-task" \
       org.opencontainers.image.source="https://github.com/sheakimran/devops-task" \
       org.opencontainers.image.licenses="MIT"
 
-ENV PATH="/opt/venv:${PATH}" \
+ENV PATH="/opt/venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PORT=8080 \
