@@ -36,6 +36,9 @@ scrape once.
     curl -s localhost:8080/health
     # {"status":"ok","version":"1.0.0","env":"local"}
 
+    curl -s localhost:8080/boom
+    # {"detail":"internal server error"}    deliberate, see section 9
+
 Grafana: http://localhost:3000, user `admin`, password from `.env`. The
 Prometheus and Loki data sources and the three dashboards are already there,
 because they come from `observability/grafana/provisioning`.
@@ -81,9 +84,10 @@ Dockerfile notes: builder stage installs into `/opt/venv`, runtime stage copies
 that venv and `app.py` only. No compilers, no pip cache, no shell history. Base
 image is pinned to `python:3.12.7-alpine3.20` on both stages.
 
-Image size: the base tag is around 50 MB and the venv adds roughly 12 MB, so
-expect about 62 MB uncompressed (about 20 MB compressed). Run `make size` for the
-number on your machine; I did not record a fabricated figure here.
+Image size on this machine: 36.8 MB as reported by `docker image inspect`, and
+99 MB once the root filesystem is exported and unpacked. The base tag is close to
+50 MB on its own, the venv adds about 12 MB, and the rest is the gap between
+compressed layers and a mounted filesystem. `make size` prints the first number.
 
 ## 4. system_health.sh
 
@@ -151,12 +155,16 @@ The app does not use a key pair. Shell access is
 
 ## 6. Kubernetes
 
-    kind create cluster --name devops-task
-    docker build -t devops-task/app:1.0.0 ./app
-    kind load docker-image devops-task/app:1.0.0 --name devops-task
+    minikube start
+    docker build --build-arg APP_VERSION=1.0.0 -t ghcr.io/sheakimran/devops-task:1.0.0 ./app
+    minikube image load ghcr.io/sheakimran/devops-task:1.0.0
     kubectl apply -f k8s/configmap.yaml -f k8s/deployment.yaml -f k8s/service.yaml -f k8s/hpa.yaml
-    kubectl rollout status deployment/app
-    kubectl port-forward service/app 8080:80
+    kubectl rollout status deployment/app --timeout=120s
+    kubectl port-forward service/app 8081:80
+
+With kind it is the same commands with `kind create cluster` and
+`kind load docker-image` instead of minikube. The image tags match what the
+release workflow pushes, so the manifests apply unchanged.
 
 The deployment runs two replicas with `maxUnavailable: 0`, drops all
 capabilities, sets `readOnlyRootFilesystem: true` and gets a writable `/tmp`
@@ -265,6 +273,10 @@ than the numbers:
 | ContainerMemoryNearLimit | working set > 90% of limit | 5m | the OOM killer does not warn, and there is no time to act below 5m |
 | ContainerCpuSaturated | > 0.9 cores | 10m | informational: a busy container is not an incident unless latency follows |
 
+The error rules are easy to exercise: `for i in $(seq 1 200); do curl -s -o /dev/null localhost:8080/boom; done`
+pushes the 5xx ratio well past 5% and the Application dashboard shows it within a
+scrape interval. The `/boom` endpoint exists for exactly that and nothing else.
+
 Alertmanager and Slack routing are not included; Prometheus evaluates the rules and the
 Grafana alert list shows them firing. That is the bonus item I would do first.
 
@@ -356,29 +368,46 @@ the mermaid diagram syntax.
 
 | Check | Result |
 |---|---|
-| `pytest` (5 tests) | pass, 86% line coverage on app.py |
+| `pytest` (6 tests) | pass, 86% line coverage on app.py |
 | `ruff check app` | clean |
-| `shellcheck -x scripts/*.sh` | clean, default severity |
-| `python -c "yaml.safe_load"` over compose, k8s, prometheus, loki, grafana provisioning, workflows | parse ok |
-| `jq` over the three dashboard JSON files | parse ok |
-| App started with uvicorn, `/`, `/health`, `/metrics` called | responses match section 1 |
-| `docker build` / `docker compose up` | not run here: no Docker daemon on this machine |
-| `terraform plan` | not run here: no Terraform binary and no AWS account attached |
-| kind cluster, `kubectl rollout undo` | not run here: no cluster on this machine |
-| GHCR push, SSM deploy, rollback | not run: needs the repository variables and a live instance |
+| `bash -n scripts/*.sh` | both parse; shellcheck runs in CI, it is not installed on this machine |
+| YAML parse over compose, k8s, prometheus, loki, provisioning, workflows | ok |
+| `jq` over the three dashboard JSON files | ok |
+| `docker compose --profile monitoring config` | valid, with `.env` copied from `.env.example` |
+| `docker build` | ok, 36.8 MB, runs as uid 10001 |
+| `docker compose --profile monitoring up -d` | 7 containers healthy |
+| App endpoints through the composed stack | responses in section 1 |
+| Prometheus targets | app, node-exporter, cadvisor, prometheus all UP |
+| Loki ingestion | `container` and `level` labels present, tracebacks queryable |
+| `terraform fmt -check -recursive` | clean |
+| `terraform init -backend=false` + `terraform validate` (root and bootstrap) | valid |
+| minikube: apply, rollout 1.0.0 to 1.1.0, `rollout undo` back to 1.0.0 | worked, transcript in docs/kubernetes-demo.md |
+| HPA | created; `<unknown>` CPU because metrics-server is not enabled |
+| `terraform plan` and `apply` | not run: no AWS account attached to this machine |
+| GHCR push, SSM deploy, automatic rollback | not run: needs the repository variables and a live instance |
+| Trivy scan | not run: the scanner runs inside the CI image |
 
-I list the gaps instead of pretending. The compose file, Dockerfile, Terraform and
-Kubernetes manifests are the first things I would run on a machine with Docker and an
-AWS sandbox, and any output that differs from the above gets fixed rather than edited
-around.
+Two things failed on the first real run and are fixed in the commit history rather than
+quietly edited: the runtime stage had `/opt/venv` on `PATH` instead of
+`/opt/venv/bin` (uvicorn not found), and cAdvisor 0.49 cannot talk to Docker Engine 29
+because its client only speaks API 1.41. Both are the kind of thing that only shows up
+when the container actually starts.
 
 ## 16. Screenshots
+
+Both are from the stack above, after a few minutes of traffic that included `/boom`
+calls on purpose.
 
 ![Application overview](docs/screenshots/application.png)
 
 ![Host overview](docs/screenshots/host.png)
 
-![Containers](docs/screenshots/containers.png)
+The Containers dashboard is provisioned from the same folder but is empty on this
+machine. cAdvisor gets container names from the Docker layer store, and Docker Engine 29
+defaults to the containerd image store, which has no
+`/var/lib/docker/image/overlayfs/layerdb` for it to read. On a host with the classic
+overlay2 store the per-container panels fill in. I left the queries alone rather than
+fake a screenshot.
 
 ### An error spike appears on the Application dashboard. How do I find the cause?
 
@@ -386,9 +415,9 @@ around.
 2. Look at the request rate panel to see which route carried the traffic, and whether
    the spike matches a deploy (the version label is on the log lines).
 3. The error logs panel on the same dashboard runs
-   `{container="app"} | json | level="error"`. It already filtered to that minute
-   because it shares the dashboard time range.
-4. In Explore, narrow further: `{container="app"} | json | level="error" | status >= 500`
+   `{container="app", level="error"}`. Alloy already promoted `level` to a stream
+   label, so the filter is an index lookup and the panel shares the dashboard time range.
+4. In Explore, narrow further: `{container="app", level="error"} | json | status >= 500`
    and look at `path` in the expanded log line. The JSON body carries `exception` when a
    handler raised.
 5. Check p95 on the same view. Errors without latency usually mean a dependency or a bad
