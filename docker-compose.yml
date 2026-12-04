@@ -114,15 +114,25 @@ services:
       - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($|/)
     pid: host
     volumes:
-      - /:/host:ro,rslave
+      - /:/host:ro
     networks:
       - monitoring
 
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    # 0.52.x is the first line that speaks Docker API 1.44+, which any recent
+    # Docker Engine requires. 0.49 fails with "client version too old".
+    image: gcr.io/cadvisor/cadvisor:v0.52.1
     profiles: ["monitoring"]
     restart: unless-stopped
     privileged: true
+    healthcheck:
+      # The image default is 3s, which is tight on a laptop; the exporter is
+      # slow to answer its first few probes while it walks the cgroup tree.
+      test: ["CMD", "/usr/bin/wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     devices:
       - /dev/kmsg
     volumes:
