@@ -4,7 +4,7 @@ VERSION ?= 1.0.0
 ENV ?= staging
 
 .PHONY: help build size run stop test coverage lint compose-up compose-down \
-        monitoring logs tf-bootstrap tf-init tf-plan tf-apply tf-destroy \
+        monitoring logs tf-init tf-plan tf-apply tf-destroy \
         k8s-apply k8s-delete health
 
 help: ## show this help
@@ -47,9 +47,6 @@ monitoring: ## monitoring stack only, app already running
 
 logs: ## follow the app logs
 	docker compose logs -f app
-
-tf-bootstrap: ## create the state bucket and lock table (once)
-	cd terraform/bootstrap && terraform init && terraform apply
 
 tf-init: ## init with the $(ENV) backend
 	cd terraform && terraform init -backend-config=envs/$(ENV).backend.hcl

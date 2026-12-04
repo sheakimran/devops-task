@@ -53,9 +53,9 @@ the internal `monitoring` network.
     app/            the service, its tests and the Dockerfile
     observability/  prometheus + alert rules, loki, alloy, grafana provisioning and dashboards
     k8s/            deployment, service, configmap, secret example, HPA
-    terraform/      root module, per-env tfvars and backend configs, state bootstrap
+    terraform/      root module, per-env tfvars and backend configs
     scripts/        system_health.sh, remote-deploy.sh (runs on the instance over SSM)
-    docs/           kubernetes demo transcript, screenshots
+    docs/           screenshots
     .github/        ci.yml on pull requests, release.yml on main
 
 ## How the pieces connect
@@ -149,12 +149,28 @@ Two replicas, `maxUnavailable: 0`, non-root, read-only root filesystem, all
 capabilities dropped and a writable `/tmp`. Liveness and readiness both hit
 `/health`. The HPA goes from 2 to 6 pods at 70% CPU with a five minute cool-down.
 
-The rollout and rollback I ran are in [docs/kubernetes-demo.md](docs/kubernetes-demo.md),
-with the real output. Short version:
+What the rollout looked like on this machine:
 
-    kubectl set image deployment/app app=ghcr.io/sheakimran/devops-task:1.1.0
-    kubectl rollout status deployment/app
-    kubectl rollout undo deployment/app
+    $ curl -s localhost:8081/health
+    {"status":"ok","version":"1.0.0","env":"k8s-local"}
+
+    $ kubectl set image deployment/app app=ghcr.io/sheakimran/devops-task:1.1.0
+    deployment.apps/app image updated
+    $ kubectl rollout status deployment/app --timeout=120s
+    Waiting for deployment "app" rollout to finish: 1 out of 2 new replicas have been updated...
+    Waiting for deployment "app" rollout to finish: 1 old replicas are pending termination...
+    deployment "app" successfully rolled out
+    $ curl -s localhost:8081/health
+    {"status":"ok","version":"1.1.0","env":"k8s-local"}
+
+And the rollback, which is the same thing backwards:
+
+    $ kubectl rollout undo deployment/app
+    deployment.apps/app rolled back
+    $ kubectl rollout status deployment/app --timeout=120s
+    deployment "app" successfully rolled out
+    $ curl -s localhost:8081/health
+    {"status":"ok","version":"1.0.0","env":"k8s-local"}
 
 There is no ingress controller in the repo (I used a port forward). On EKS I
 would add ingress-nginx or the AWS load balancer controller, External Secrets
@@ -163,8 +179,15 @@ service instead of one instance profile.
 
 ## Terraform
 
-    make tf-bootstrap     # creates the S3 bucket and DynamoDB lock table once
-    # copy the bucket name into terraform/envs/*.backend.hcl
+    # once per account: state bucket and lock table
+    aws s3api create-bucket --bucket devops-task-tfstate-<account> --region us-east-1
+    aws s3api put-bucket-versioning --bucket devops-task-tfstate-<account> \
+        --versioning-configuration Status=Enabled
+    aws dynamodb create-table --table-name devops-task-tfstate-lock \
+        --attribute-definitions AttributeName=LockID,AttributeType=S \
+        --key-schema AttributeName=LockID,KeyType=HASH --billing-mode PAY_PER_REQUEST
+
+    # the bucket name goes into terraform/envs/*.backend.hcl
     make tf-init ENV=staging
     cd terraform && terraform plan -var-file=envs/staging.tfvars
     make tf-apply ENV=staging
@@ -181,8 +204,7 @@ State is in S3 with a DynamoDB lock, one state per environment, same code for bo
 No key pair and no port 22: shell access is `aws ssm start-session`.
 
 I could not run `terraform plan` here because this machine has no AWS account.
-`terraform fmt -check` and `terraform validate` pass for the root module and the
-bootstrap stack.
+`terraform fmt -check` and `terraform validate` pass for the root module.
 
 ## Health script
 
@@ -199,14 +221,9 @@ monitoring agent that only reads exit status.
 Log rotation is built in: at 1 MiB the file becomes `health_log.txt.1` and older
 ones move up to `.5`.
 
-Run it every five minutes with either of these:
+Run it from cron every five minutes:
 
-    # cron
     */5 * * * * /usr/local/bin/system_health.sh --log /var/log/system_health.log -q
-
-    # systemd
-    sudo cp scripts/systemd/system-health.* /etc/systemd/system/
-    sudo systemctl enable --now system-health.timer
 
 ## CI/CD
 
@@ -326,7 +343,7 @@ rather than fake a screenshot.
 
 Tests, ruff, terraform fmt and validate, the compose stack, the app endpoints, the
 Prometheus targets, Loki ingestion, the Linux script, and the Kubernetes rollout
-and rollback all ran on this machine, and the screenshots and the transcript are
+and rollback all ran on this machine. The screenshots and the output above come
 from those runs.
 
 Not run: `terraform plan` and `apply` (no AWS account here), the GHCR push and the

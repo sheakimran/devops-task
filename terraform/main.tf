@@ -139,7 +139,7 @@ resource "aws_instance" "app" {
   # Public IP is needed for the image pull and for the smoke test from CI.
   associate_public_ip_address = true
 
-  # Re-run the bootstrap when the image or the app version changes.
+  # Re-run user data when the image or the app version changes.
   user_data_replace_on_change = true
   user_data = templatefile("${path.module}/user_data.sh.tftpl", {
     image       = var.image
