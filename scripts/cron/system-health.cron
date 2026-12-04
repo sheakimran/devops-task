@@ -1,0 +1,6 @@
+# /etc/cron.d/system-health
+# Runs every 5 minutes as root and appends to /var/log/system_health.txt.
+# Exit codes are 0, 1 or 2; cron mails root on anything unusual if MAILTO is set.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+*/5 * * * * root /usr/local/bin/system_health.sh --log /var/log/system_health.txt --quiet
