@@ -13,6 +13,9 @@ venv/
 *.pem
 *.key
 
+# compose overlay for this machine only (proxy settings, anonymous Grafana)
+docker-compose.override.yml
+
 # runtime artifacts from system_health.sh and the app
 health_log.txt
 health_log.txt.*
