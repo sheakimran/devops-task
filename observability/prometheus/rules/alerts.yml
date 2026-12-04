@@ -1,0 +1,86 @@
+groups:
+  - name: devops-task
+    rules:
+      # 2m: one scrape is 15s, so 2m is 8 missed scrapes. Short enough to page
+      # for a single-instance service, long enough to survive a restart.
+      - alert: AppDown
+        expr: up{job="app"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "app is not answering scrapes"
+          description: "Prometheus has failed to scrape {{ $labels.instance }} for 2 minutes."
+
+      # 5% of all requests failing over 5m. Below that the page count is noise
+      # for a demo service; the 5m window keeps a single bad request from firing.
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_errors_total[5m]))
+            /
+          clamp_min(sum(rate(http_requests_total[5m])), 0.001)
+            > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "more than 5% of requests are failing"
+          description: "Error ratio is {{ $value | humanizePercentage }} over the last 5 minutes."
+
+      # p95 above 1s for 10m means real users wait. 1s is the SLO-ish line I
+      # chose for this service; adjust with the traffic profile.
+      - alert: HighLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(http_request_duration_seconds_bucket[5m]))
+          ) > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 latency above 1s"
+          description: "p95 is {{ $value | humanizeDuration }} over the last 5 minutes."
+
+      # 80% leaves room for compaction and log growth before the disk fills.
+      # 15m avoids flapping on a log rotation or a big image pull.
+      - alert: HostDiskAlmostFull
+        expr: |
+          max by (instance, mountpoint) (
+            (node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}
+              - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"})
+            / node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}
+          ) > 0.80
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "disk above 80% on {{ $labels.mountpoint }}"
+          description: "{{ $labels.instance }} {{ $labels.mountpoint }} is {{ $value | humanizePercentage }} full."
+
+      # 90% of the container memory limit for 5m: the kernel OOM killer is close
+      # and the app has no time to react.
+      - alert: ContainerMemoryNearLimit
+        expr: |
+          max by (name) (
+            container_memory_working_set_bytes{name!=""}
+              / container_spec_memory_limit_bytes{name!=""} > 0
+          ) > 0.90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "container {{ $labels.name }} is close to its memory limit"
+          description: "Working set is {{ $value | humanizePercentage }} of the limit."
+
+      # Optional but useful: the app's own error counter climbing without 5xx
+      # responses usually means a dependency is failing.
+      - alert: ContainerCpuSaturated
+        expr: |
+          max by (name) (rate(container_cpu_usage_seconds_total{name!=""}[5m])) > 0.90
+        for: 10m
+        labels:
+          severity: info
+        annotations:
+          summary: "container {{ $labels.name }} is CPU saturated"
+          description: "CPU usage is {{ $value | humanizePercentage }} of one core."

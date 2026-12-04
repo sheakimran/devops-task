@@ -1,0 +1,82 @@
+// Grafana Alloy: Docker service discovery -> JSON parsing -> Loki.
+//
+// Every container's stdout is collected. For the app we parse the JSON body so
+// level / env become stream labels and path / status become structured
+// metadata (queryable but not indexed, which keeps cardinality low).
+
+logging {
+  level  = "info"
+  format = "logfmt"
+}
+
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_log_stream"]
+    target_label  = "stream"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "containers" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.containers.output
+  forward_to = [loki.process.app.receiver]
+}
+
+loki.process "app" {
+  forward_to = [loki.write.local.receiver]
+
+  // Only the app speaks JSON. The stage leaves non-JSON lines (nginx, grafana)
+  // alone because a failed stage.json just passes the entry through.
+  stage.json {
+    expressions = {
+      level  = "level",
+      path   = "path",
+      status = "status",
+      env    = "env",
+    }
+  }
+
+  // Low cardinality: level has five values, env has three.
+  stage.labels {
+    values = {
+      level = "",
+      env   = "",
+    }
+  }
+
+  // High cardinality, queried but never indexed.
+  stage.structured_metadata {
+    values = {
+      path   = "",
+      status = "",
+    }
+  }
+
+  stage.limit {
+    rate = 1000
+    burst = 2000
+  }
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
