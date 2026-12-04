@@ -70,16 +70,31 @@ app = FastAPI(title="devops-task", version=APP_VERSION, lifespan=lifespan)
 @app.middleware("http")
 async def observe(request: Request, call_next):
     started = time.perf_counter()
+
     try:
         response = await call_next(request)
     except Exception:
-        # Keep the error counter honest if a handler blows up.
-        ERRORS.labels(path="unmatched").inc()
-        log.exception("unhandled error", extra={"path": request.url.path})
-        raise
+        # A handler blew up. Count it, record it once, and answer with JSON so
+        # the client gets the same shape as every other error.
+        elapsed = time.perf_counter() - started
+        path = getattr(request.scope.get("route"), "path", "unmatched")
+        REQUESTS.labels(request.method, path, 500).inc()
+        ERRORS.labels(path=path).inc()
+        LATENCY.labels(request.method, path).observe(elapsed)
+        log.exception(
+            "unhandled error",
+            extra={
+                "method": request.method,
+                "path": path,
+                "status": 500,
+                "duration_ms": round(elapsed * 1000, 2),
+            },
+        )
+        return JSONResponse(status_code=500, content={"detail": "internal server error"})
 
     # Use the route template, never the raw URL, so /items/123 does not create
-    # a new label value per id.
+    # a new label value per id. The route is only known after routing, which is
+    # why this runs after call_next.
     route = request.scope.get("route")
     path = getattr(route, "path", "unmatched")
     elapsed = time.perf_counter() - started
@@ -120,6 +135,14 @@ async def health():
 @app.get("/metrics")
 async def metrics():
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.get("/boom")
+async def boom():
+    # Deliberate failure. I use it to check that the error counter, the log
+    # pipeline and the HighErrorRate alert actually fire. Swagger and the
+    # README both say it is a demo endpoint, so nobody mistakes it for real.
+    raise RuntimeError("deliberate failure for alert testing")
 
 
 @app.exception_handler(404)

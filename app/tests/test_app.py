@@ -54,3 +54,16 @@ def test_unknown_path_is_404_and_not_labelled_per_url():
     assert client.get("/does-not-exist-123").status_code == 404
     text = client.get("/metrics").text
     assert "/does-not-exist-123" not in text
+
+
+def test_boom_returns_json_500_and_increments_the_error_counter():
+    response = client.get("/boom")
+    assert response.status_code == 500
+    assert response.json() == {"detail": "internal server error"}
+
+    text = client.get("/metrics").text
+    assert re.search(r'http_errors_total\{path="/boom"\} [1-9]', text)
+    # The failing request is still counted as a request and a latency sample.
+    assert re.search(
+        r'http_requests_total\{[^}]*path="/boom"[^}]*status="500"\} [1-9]', text
+    )
