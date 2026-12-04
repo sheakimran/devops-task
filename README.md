@@ -73,9 +73,9 @@ the internal `monitoring` network.
 
 ## App and tests
 
-    make test        # pytest, 6 tests
-    make coverage    # 86% of app.py
-    make lint        # ruff, shellcheck, hadolint
+    cd app && python -m pytest tests -q
+    cd app && python -m pytest tests -q --cov=app --cov-report=term-missing
+    ruff check app
 
 The app has four routes. `/`, `/health`, `/metrics` and `/boom` (that last one
 raises on purpose so I can watch the error counter and the alert move). Config
@@ -187,11 +187,12 @@ service instead of one instance profile.
         --attribute-definitions AttributeName=LockID,AttributeType=S \
         --key-schema AttributeName=LockID,KeyType=HASH --billing-mode PAY_PER_REQUEST
 
-    # the bucket name goes into terraform/envs/*.backend.hcl
-    make tf-init ENV=staging
-    cd terraform && terraform plan -var-file=envs/staging.tfvars
-    make tf-apply ENV=staging
-    make tf-destroy ENV=staging   # do not forget this, it costs money
+    # the bucket name goes into terraform/envs/staging.backend.hcl
+    cd terraform
+    terraform init -backend-config=envs/staging.backend.hcl
+    terraform plan -var-file=envs/staging.tfvars -out=staging.tfplan
+    terraform apply staging.tfplan
+    terraform destroy -var-file=envs/staging.tfvars   # this one costs money
 
 Per environment it creates: a security group (8080 from `allowed_cidr`, no SSH
 unless you set `ssh_cidr`), a t3.micro in the default VPC with IMDSv2 required and
@@ -359,7 +360,3 @@ to review the shell script. I ran everything above myself and rewrote whatever d
 not match how I wanted it to work. The thresholds and the trade-offs are mine and
 I can explain each one. If something here is wrong, it is my mistake, not a
 model's.
-
-## License
-
-MIT.

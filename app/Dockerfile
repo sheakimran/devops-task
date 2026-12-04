@@ -22,8 +22,7 @@ LABEL org.opencontainers.image.title="devops-task" \
       org.opencontainers.image.description="Small FastAPI service with Prometheus metrics for the DevOps assessment" \
       org.opencontainers.image.version="${APP_VERSION}" \
       org.opencontainers.image.revision="${GIT_SHA}" \
-      org.opencontainers.image.source="https://github.com/sheakimran/devops-task" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.source="https://github.com/sheakimran/devops-task"
 
 ENV PATH="/opt/venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1 \
