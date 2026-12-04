@@ -98,7 +98,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(http_errors_total[$__rate_interval])) / clamp_min(sum(rate(http_requests_total[$__rate_interval])), 0.001) * 100",
+          "expr": "(sum(rate(http_errors_total[$__rate_interval])) / clamp_min(sum(rate(http_requests_total[$__rate_interval])), 0.001) * 100) or vector(0)",
           "legendFormat": "error %",
           "datasource": {
             "type": "prometheus",
@@ -272,7 +272,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{container=\"app\"} | json | level=\"error\"",
+          "expr": "{container=\"app\", level=\"error\"}",
           "datasource": {
             "type": "loki",
             "uid": "loki"
@@ -311,7 +311,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{container=\"app\"} | json | line_format \"{{.level}} {{.method}} {{.path}} {{.status}} {{.duration_ms}}ms\"",
+          "expr": "{container=\"app\"}",
           "datasource": {
             "type": "loki",
             "uid": "loki"

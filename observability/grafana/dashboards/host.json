@@ -323,7 +323,7 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "Filesystem inodes used %",
+      "title": "Disk I/O throughput",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -333,8 +333,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "100 * (1 - node_filesystem_files_free{fstype!~\"tmpfs|overlay|squashfs\"} / node_filesystem_files{fstype!~\"tmpfs|overlay|squashfs\"})",
-          "legendFormat": "{{mountpoint}}",
+          "expr": "sum by (device) (rate(node_disk_read_bytes_total{device=~\"[sv]d[a-z]+\"}[5m]))",
+          "legendFormat": "{{device}} read",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (device) (rate(node_disk_written_bytes_total{device=~\"[sv]d[a-z]+\"}[5m]))",
+          "legendFormat": "{{device}} write",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -347,7 +356,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "percent",
+          "unit": "Bps",
           "custom": {
             "lineWidth": 2,
             "fillOpacity": 10,
