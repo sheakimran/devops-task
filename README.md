@@ -58,6 +58,19 @@ the internal `monitoring` network.
     docs/           kubernetes demo transcript, screenshots
     .github/        ci.yml on pull requests, release.yml on main
 
+## How the pieces connect
+
+    commit/PR --> GitHub Actions (ruff, pytest, hadolint, shellcheck, Trivy)
+              --> GHCR image (sha + 1.0.N) --> SSM RunCommand --> EC2 t3.micro
+              --> CloudWatch Logs (awslogs driver)
+
+    minikube/kind: image --> Deployment (2 pods + HPA) --> Service --> port-forward
+
+    compose --profile monitoring:
+      app /metrics ---------------------> Prometheus --> Grafana
+      app stdout  --> Alloy --> Loki -------------------> Grafana
+      node-exporter + cAdvisor --------> Prometheus
+
 ## App and tests
 
     make test        # pytest, 6 tests
@@ -206,9 +219,8 @@ commit SHA and `1.0.<run>`, push to GHCR, assume an AWS role through OIDC, send
 runner. If the smoke test fails the workflow sends the previous tag back down the
 same path.
 
-The instance does not decide what "good" means. The smoke test does. Rollback is
-the deploy script with an older tag, which is the whole reason it is written that
-way.
+The instance does not decide what good looks like; the smoke test does. Rollback
+is the same script with an older tag, which is why it is written that way.
 
 Secrets and variables the workflows expect: `AWS_DEPLOY_ROLE_ARN`, `AWS_REGION`,
 `EC2_INSTANCE_ID`, `APP_URL`, and the default `GITHUB_TOKEN` with package write
@@ -217,8 +229,8 @@ access. No AWS keys are stored anywhere.
 ## A few decisions
 
 **Route templates as labels.** `request.scope["route"].path` gives
-`/items/{id}`, not `/items/123`. Unmatched URLs share one label. This is the
-difference between a metrics endpoint that survives a year and one that does not.
+`/items/{id}`, not `/items/123`, and unmatched URLs share one label. Raw URLs as
+labels turn into a label explosion as soon as the app has an id in a path.
 
 **One uvicorn worker.** The container gets 0.5 CPU. A second worker would not buy
 much and would make the memory panel harder to read. In Kubernetes I scale pods
