@@ -1,34 +1,24 @@
 # devops-task
 
-A small FastAPI service taken from source code to a monitored deployment: a slim
-container image, a CI pipeline with security gates, Terraform on AWS, Kubernetes
-manifests with a rolling update and rollback, a Prometheus/Grafana/Loki stack that
-runs from files in this repo, and a health script for servers.
+A small FastAPI service and the things I wrapped around it: a Docker image, a CI
+pipeline, Terraform on AWS, Kubernetes manifests, a Prometheus/Grafana/Loki stack
+and a server health script.
 
-The application is deliberately boring. Everything interesting is around it.
+I built this for a DevOps take-home. The app is deliberately small. Most of the
+effort went into the parts around it.
 
-- App: three endpoints (`/`, `/health`, `/metrics`), JSON logs, config from env, graceful SIGTERM.
-- Image: multi-stage Alpine build, uid 10001, pinned base tag, OCI labels, HEALTHCHECK.
-- CI: ruff, pytest with coverage gate, hadolint, shellcheck, Trivy (fails on CRITICAL).
-- Release: multi-arch build to GHCR tagged with the commit SHA and `1.0.<run>`, deployed over SSM, smoke tested, rolled back automatically.
-- Infra: EC2 in the default VPC, least-privilege instance role, CloudWatch Logs, S3 + DynamoDB state, staging and prod from the same code.
-- Observability: Prometheus, Grafana, Loki, Alloy, Node Exporter, cAdvisor. Dashboards and alert rules are provisioned from files.
+## Run it
 
-## 1. Run it
-
-Prerequisites: Docker with the Compose plugin, about 4 GB of free RAM, ports 8080
-and 3000 free. Python 3.12 only for tests, Terraform 1.6+ and kubectl plus a local
-cluster (minikube or kind) for steps 4 and 5.
+You need Docker with Compose, about 4 GB of RAM free, and ports 8080 and 3000 free.
 
     git clone https://github.com/sheakimran/devops-task.git
     cd devops-task
-    cp .env.example .env          # set GRAFANA_ADMIN_PASSWORD before the next step
-
+    cp .env.example .env      # put a Grafana password in there first
     docker compose --profile monitoring up -d --build
     docker compose ps
 
-Four containers of the stack plus the app come up. Give Prometheus 30 seconds to
-scrape once.
+Seven containers start. Prometheus needs about 30 seconds before the panels show
+anything.
 
     curl -s localhost:8080 | jq .
     # {"message":"Hello from DevOps Task!","status":"running","version":"1.0.0"}
@@ -37,123 +27,100 @@ scrape once.
     # {"status":"ok","version":"1.0.0","env":"local"}
 
     curl -s localhost:8080/boom
-    # {"detail":"internal server error"}    deliberate, see section 9
+    # {"detail":"internal server error"}   on purpose, see the alerts section
 
-Grafana: http://localhost:3000, user `admin`, password from `.env`. The
-Prometheus and Loki data sources and the three dashboards are already there,
-because they come from `observability/grafana/provisioning`.
+Grafana is on http://localhost:3000, user `admin`, password from `.env`. The two
+data sources and the three dashboards are provisioned from
+`observability/grafana/provisioning`, so there is nothing to click together.
 
-| Dashboard | Folder | What it shows |
-|---|---|---|
-| Application overview | Assessment | request rate by status, error ratio, p50/p95/p99, requests by route, Loki error logs |
-| Host overview | Assessment | CPU, memory, disk by mountpoint, inodes, network, load |
-| Containers | Assessment | CPU and working set per container, memory vs limit, CPU limit utilisation |
+| Dashboard | What is on it |
+|---|---|
+| Application | request rate by status, error ratio, p50/p95/p99, rate by route, Loki error logs |
+| Host | CPU, memory, disk by mountpoint, network, load, disk I/O |
+| Containers | CPU and working set per container, memory against the limit |
 
-Generate some traffic before looking at the panels:
+Send some traffic before you look, otherwise the graphs are flat:
 
     for i in $(seq 1 300); do curl -s -o /dev/null localhost:8080/; done
     for i in $(seq 1 30); do curl -s -o /dev/null localhost:8080/missing; done
+    for i in $(seq 1 40); do curl -s -o /dev/null localhost:8080/boom; done
 
-Only the app (8080) and Grafana (3000) are published on the host. Prometheus,
-Loki, Alloy, Node Exporter and cAdvisor share the internal `monitoring` network.
+Only the app (8080) and Grafana (3000) are published. Everything else talks over
+the internal `monitoring` network.
 
-To run the app alone: `docker compose up -d --build`.
+## What is where
 
-## 2. What is in the repo
+    app/            the service, its tests and the Dockerfile
+    observability/  prometheus + alert rules, loki, alloy, grafana provisioning and dashboards
+    k8s/            deployment, service, configmap, secret example, HPA
+    terraform/      root module, per-env tfvars and backend configs, state bootstrap
+    scripts/        system_health.sh, remote-deploy.sh (runs on the instance over SSM)
+    docs/           kubernetes demo transcript, screenshots
+    .github/        ci.yml on pull requests, release.yml on main
 
-    app/            FastAPI service, tests, Dockerfile, .dockerignore
-    observability/  prometheus (+ alert rules), loki, alloy, grafana provisioning and dashboards
-    k8s/            deployment, service, ingress, configmap, secret example, HPA
-    terraform/      root module, env var files, backend configs, state bootstrap
-    scripts/        system_health.sh, remote-deploy.sh (runs on EC2 over SSM)
-    docs/           kubernetes demo notes, screenshots
-    .github/        ci.yml (pull requests), release.yml (push to main)
+## App and tests
 
-## 3. Tests, linting, image
+    make test        # pytest, 6 tests
+    make coverage    # 86% of app.py
+    make lint        # ruff, shellcheck, hadolint
 
-    make test          # pytest, 6 tests
-    make coverage      # 86% line coverage on app.py
-    make lint          # ruff + shellcheck + hadolint
-    make build size
+The app has four routes. `/`, `/health`, `/metrics` and `/boom` (that last one
+raises on purpose so I can watch the error counter and the alert move). Config
+comes from environment variables, logs are one JSON object per line to stdout,
+and uvicorn gets a SIGTERM and 10 seconds to finish what it is doing.
 
-The tests cover the three endpoints, the metrics payload and the label choice:
-an unknown URL must not create a new label value (a 404 on
-`/does-not-exist-123` shows up under `path="unmatched"`, not under the raw URL).
+The tests cover the endpoints plus two details I care about: a 404 on a random URL
+must land under `path="unmatched"` instead of creating a new label per URL, and
+`/boom` must return a JSON 500 and bump `http_errors_total`.
 
-Dockerfile notes: builder stage installs into `/opt/venv`, runtime stage copies
-that venv and `app.py` only. No compilers, no pip cache, no shell history. Base
-image is pinned to `python:3.12.7-alpine3.20` on both stages.
+Dockerfile: multi-stage, `python:3.12.7-alpine3.20` in both stages, venv copied
+from the builder, runs as uid 10001, HEALTHCHECK on `/health`. The image is
+36.8 MB according to `docker image inspect`, or 99 MB if you export and unpack the
+rootfs. The base image alone is close to 50 MB, so there is not much left to win.
 
-Image size on this machine: 36.8 MB as reported by `docker image inspect`, and
-99 MB once the root filesystem is exported and unpacked. The base tag is close to
-50 MB on its own, the venv adds about 12 MB, and the rest is the gap between
-compressed layers and a mounted filesystem. `make size` prints the first number.
+I picked Alpine over distroless. Distroless is about 10 MB smaller and has no
+shell, but I wanted a `wget` health check and the option to `docker exec` into the
+container while building this. On a real service I would take distroless and let
+Kubernetes do the probing.
 
-## 4. system_health.sh
+## Monitoring
 
-    bash scripts/system_health.sh                 # text, appends to health_log.txt
-    bash scripts/system_health.sh --json          # JSON line, same log entry
-    bash scripts/system_health.sh --disk 70 --cpu 80 --mem 75 --log /var/log/health.txt -q
-    bash scripts/system_health.sh --help
+Prometheus, Grafana, Loki, Alloy, Node Exporter and cAdvisor, all in the compose
+file behind the `monitoring` profile.
 
-Example output:
+- Prometheus keeps 7 days or 1 GB, whichever comes first.
+- Loki keeps 168 hours, compactor cleans up the rest.
+- Only Grafana is published on the host.
+- Every image is pinned to a version, not `latest`.
 
-    $ bash scripts/system_health.sh
-    2026-01-14T09:31:02Z host=web-01 status=ok
-      cpu    : 7.4% (threshold 90%)
-      memory : 41.8% (threshold 85%)
-      load   : 0.14 0.09 0.07
-      disk   : /                    31% used (18G free of 26G)
-      disk   : /var                 14% used (41G free of 48G)
-      top    : pid 812    4.1%  postgres
-      top    : pid 1034   2.9%  node
-      ...
+Alloy watches the Docker socket, reads the JSON from the app, and turns `level`
+and `env` into labels. `path` and `status` go into structured metadata instead,
+because they change all the time and stream labels are expensive. Six values are
+cheap; a path per URL is not.
 
-    $ bash scripts/system_health.sh --json | jq -r .status
-    ok
+Node Exporter and cAdvisor both need host mounts: `/proc`, `/sys`, `/`, and the
+Docker socket for cAdvisor. That is read access to the host, which is what the
+job needs, and it is why they are not exposed.
 
-Exit codes: `0` all good, `1` a value is at or past its threshold, `2` a value is
-10 points past the threshold or 95% and above. That makes it usable from cron with
-a wrapper, or from a monitoring agent that only understands process exit status.
+### Alerts
 
-Log rotation: at 1 MiB the file is renamed to `health_log.txt.1` and older files
-shift up to `.5`. No logrotate dependency.
+Six rules in `observability/prometheus/rules/alerts.yml`:
 
-Run it every 5 minutes, either way:
+| Alert | Rule | for | Why |
+|---|---|---|---|
+| AppDown | `up{job="app"} == 0` | 2m | eight missed scrapes, so a restart does not page |
+| HighErrorRate | 5xx / total > 5% | 5m | 5% sits above background 404 noise |
+| HighLatencyP95 | p95 > 1s | 10m | 1s is where this service stops feeling instant |
+| HostDiskAlmostFull | any mount > 80% | 15m | leaves room for logs before it hurts |
+| ContainerMemoryNearLimit | working set > 90% of limit | 5m | the OOM killer gives no warning |
+| ContainerCpuSaturated | > 0.9 cores | 10m | a busy container is not an incident by itself |
 
-    # cron
-    */5 * * * * /usr/local/bin/system_health.sh --log /var/log/system_health.txt -q
+Firing the error rule is easy: loop `/boom` a couple of hundred times and the
+Application dashboard shows the spike within a scrape or two. There is no
+Alertmanager here. Prometheus evaluates the rules and Grafana lists them, and
+that is the part I would add next.
 
-    # systemd
-    sudo cp scripts/systemd/system-health.service scripts/systemd/system-health.timer /etc/systemd/system/
-    sudo systemctl enable --now system-health.timer
-
-## 5. Terraform
-
-One root module, two environments. State lives in S3 with a DynamoDB lock table,
-which the bootstrap stack creates once:
-
-    make tf-bootstrap        # creates the bucket and the lock table, prints their names
-    # put the bucket name into terraform/envs/*.backend.hcl
-    make tf-init ENV=staging
-    cd terraform && terraform plan -var-file=envs/staging.tfvars
-    make tf-apply ENV=staging
-    make tf-destroy ENV=staging     # do this when you are done, it costs money
-
-What it creates, per environment:
-
-- security group: TCP 8080 from `allowed_cidr` only, SSH off unless `ssh_cidr` is set, all egress
-- EC2 (AL2023, IMDSv2 required, gp3 root, encrypted) in the default VPC
-- instance role: write to its own log group only, plus the SSM messaging permissions; no wildcard S3, no ECR pull
-- CloudWatch log group with a retention period from the variable
-- user data: install Docker, set the awslogs driver, pull the image, run it, wait for `/health`
-
-Outputs: `instance_id`, `public_ip`, `app_url`, `log_group`, `ssm_shell_command`.
-
-The app does not use a key pair. Shell access is
-`aws ssm start-session --target <id>`.
-
-## 6. Kubernetes
+## Kubernetes
 
     minikube start
     docker build --build-arg APP_VERSION=1.0.0 -t ghcr.io/sheakimran/devops-task:1.0.0 ./app
@@ -162,269 +129,208 @@ The app does not use a key pair. Shell access is
     kubectl rollout status deployment/app --timeout=120s
     kubectl port-forward service/app 8081:80
 
-With kind it is the same commands with `kind create cluster` and
-`kind load docker-image` instead of minikube. The image tags match what the
-release workflow pushes, so the manifests apply unchanged.
+With kind, swap `minikube image load` for `kind load docker-image`. The image tags
+match what the release workflow pushes, so the manifests do not need editing.
 
-The deployment runs two replicas with `maxUnavailable: 0`, drops all
-capabilities, sets `readOnlyRootFilesystem: true` and gets a writable `/tmp`
-emptyDir, uses non-root uid 10001, and has liveness and readiness probes on
-`/health`. HPA scales 2 to 6 on 70% CPU with a 5 minute scale-down window.
+Two replicas, `maxUnavailable: 0`, non-root, read-only root filesystem, all
+capabilities dropped and a writable `/tmp`. Liveness and readiness both hit
+`/health`. The HPA goes from 2 to 6 pods at 70% CPU with a five minute cool-down.
 
-Zero-downtime update and rollback, with the commands and expected output, are in
-[docs/kubernetes-demo.md](docs/kubernetes-demo.md). The short version:
+The rollout and rollback I ran are in [docs/kubernetes-demo.md](docs/kubernetes-demo.md),
+with the real output. Short version:
 
-    kubectl set image deployment/app app=devops-task/app:1.1.0
+    kubectl set image deployment/app app=ghcr.io/sheakimran/devops-task:1.1.0
     kubectl rollout status deployment/app
     kubectl rollout undo deployment/app
 
-What changes on real EKS: ingress-nginx or the AWS load balancer controller instead
-of port-forward, External Secrets or Secrets Manager via IRSA instead of a committed
-Secret, Karpenter or managed node groups with spot for capacity, IRSA roles per
-service instead of one instance profile, and the same manifests wrapped in Helm or
-Kustomize with per-environment values.
+There is no ingress controller in the repo (I used a port forward). On EKS I
+would add ingress-nginx or the AWS load balancer controller, External Secrets
+instead of the committed Secret example, Karpenter for nodes, and IRSA per
+service instead of one instance profile.
 
-## 7. Architecture
+## Terraform
 
-```mermaid
-flowchart LR
-  dev[Commit / PR] --> ci[GitHub Actions CI]
-  ci --> lint[lint: ruff, hadolint, shellcheck]
-  ci --> test[pytest + coverage 75% gate]
-  ci --> scan[build + Trivy, fail on CRITICAL]
-  scan --> reg[(GHCR image<br/>sha + 1.0.N)]
-  reg --> rel[Release workflow<br/>linux/amd64 + arm64]
-  rel -->|SSM RunCommand| ec2[EC2 t3.micro<br/>default VPC]
-  rel -->|smoke test /health| ec2
-  ec2 -->|awslogs driver| cw[CloudWatch Logs<br/>14 day retention]
-  ec2 --> s3[(S3 state + DynamoDB lock)]
+    make tf-bootstrap     # creates the S3 bucket and DynamoDB lock table once
+    # copy the bucket name into terraform/envs/*.backend.hcl
+    make tf-init ENV=staging
+    cd terraform && terraform plan -var-file=envs/staging.tfvars
+    make tf-apply ENV=staging
+    make tf-destroy ENV=staging   # do not forget this, it costs money
 
-  subgraph local ["docker compose --profile monitoring"]
-    app[app:8080] --> prom[Prometheus<br/>7d retention]
-    app --> alloy[Alloy]
-    alloy --> loki[Loki<br/>7d retention]
-    prom --> graf[Grafana :3000]
-    loki --> graf
-    ne[Node Exporter] --> prom
-    cad[cAdvisor] --> prom
-  end
+Per environment it creates: a security group (8080 from `allowed_cidr`, no SSH
+unless you set `ssh_cidr`), a t3.micro in the default VPC with IMDSv2 required and
+an encrypted gp3 disk, an instance role that can write to its own log group and
+use SSM, and a CloudWatch log group with the retention from the variable. User
+data installs Docker, starts the container with the awslogs driver, and waits for
+`/health` before it reports success.
 
-  k8s[minikube or kind<br/>2 replicas + HPA] --> app
-```
+State is in S3 with a DynamoDB lock, one state per environment, same code for both.
+No key pair and no port 22: shell access is `aws ssm start-session`.
 
-Metrics path: app `/metrics` and the two exporters are scraped by Prometheus every
-15s. Log path: Alloy discovers containers through the Docker socket, parses the
-JSON body, labels `level` and `env`, and pushes to Loki. Grafana reads both.
+I could not run `terraform plan` here because this machine has no AWS account.
+`terraform fmt -check` and `terraform validate` pass for the root module and the
+bootstrap stack.
 
-## 8. Design decisions
+## Health script
 
-**Alpine instead of distroless.** Distroless would be about 10 MB smaller and has no
-shell at all. I kept Alpine because a HEALTHCHECK with `wget` and a shell for
-`docker exec` are worth more than 10 MB during a 72 hour exercise. With a real
-service I would use distroless and move the health check to a sidecar or rely on the
-orchestrator probe.
+    bash scripts/system_health.sh                    # text to stdout and health_log.txt
+    bash scripts/system_health.sh --json             # same data as one JSON line
+    bash scripts/system_health.sh --disk 70 --cpu 80 --mem 75 -q
+    bash scripts/system_health.sh --help
 
-**One uvicorn worker, scale with replicas.** The container limit is 0.5 CPU. A second
-worker buys little at that size and makes the cAdvisor memory panel harder to read.
-Locally I run one worker; in Kubernetes the count of pods does the scaling.
+It prints CPU, memory, load, every mounted filesystem and the top five processes
+by memory. Exit codes: 0 fine, 1 something is at or past its threshold, 2 it is
+10 points past it or over 95%. That is enough for cron to mail you, or for a
+monitoring agent that only reads exit status.
 
-**Route templates as metric labels.** Labels come from `request.scope["route"].path`
-so `/items/123` and `/items/456` share `path="/items/{id}"`. Anything unmatched is
-`path="unmatched"`. Raw URLs as labels are the fastest way to blow up Prometheus memory.
+Log rotation is built in: at 1 MiB the file becomes `health_log.txt.1` and older
+ones move up to `.5`.
 
-**EC2 over ECS or EKS here.** The task asks for an instance with an instance profile,
-and a single t3.micro is the cheapest honest answer. ECS Fargate removes the patching
-work; EKS only pays off once there are several services and a platform team. I kept the
-Kubernetes manifests in the repo so the same image runs both ways.
+Run it every five minutes with either of these:
 
-**GHCR over ECR.** A public GHCR image needs no registry credential on the instance, so
-the instance role stays at logs plus SSM. With private images I would use ECR, keep
-`ecr:GetAuthorizationToken` and `BatchGetImage`, and drop the `docker login` from user
-data. Nothing on the instance stores a password either way.
+    # cron
+    */5 * * * * /usr/local/bin/system_health.sh --log /var/log/system_health.log -q
 
-**Deploy over SSM, not SSH.** No port 22 in the security group, no key pair in the repo,
-no inbound path at all. `AWS-RunShellScript` gives me an audit trail in CloudTrail and
-the command output in the workflow log.
+    # systemd
+    sudo cp scripts/systemd/system-health.* /etc/systemd/system/
+    sudo systemctl enable --now system-health.timer
 
-**State per environment, module shared.** `backend "s3"` is partial on purpose. The
-bucket, key and lock table arrive through `-backend-config`, so staging and prod cannot
-overwrite each other's state by accident, and the same variables still describe both.
+## CI/CD
 
-**Loki labels: `level` and `env` only.** Both have a handful of values. `path` and
-`status` change constantly, so they go into structured metadata: queryable with
-`| path="/checkout"` but not indexed as stream labels. Cardinality is the thing that
-kills a Loki install.
+On a pull request: ruff, pytest with a 75% coverage gate, hadolint, shellcheck,
+then a build and a Trivy scan that fails the job on CRITICAL findings.
 
-**Retention is explicit everywhere.** Prometheus 7 days or 1 GB, Loki 168 hours with the
-compactor doing the deletes, CloudWatch 7 days in staging and 30 in prod. A laptop stack
-that never deletes anything is a stack that dies on day four.
+On main: build linux/amd64 and linux/arm64 with the GitHub cache, tag with the
+commit SHA and `1.0.<run>`, push to GHCR, assume an AWS role through OIDC, send
+`remote-deploy.sh` to the instance over SSM, and smoke test `/health` from the
+runner. If the smoke test fails the workflow sends the previous tag back down the
+same path.
 
-## 9. Alerts
+The instance does not decide what "good" means. The smoke test does. Rollback is
+the deploy script with an older tag, which is the whole reason it is written that
+way.
 
-Six rules in `observability/prometheus/rules/alerts.yml`. The reasoning matters more
-than the numbers:
+Secrets and variables the workflows expect: `AWS_DEPLOY_ROLE_ARN`, `AWS_REGION`,
+`EC2_INSTANCE_ID`, `APP_URL`, and the default `GITHUB_TOKEN` with package write
+access. No AWS keys are stored anywhere.
 
-| Alert | Rule | for | Why that value |
-|---|---|---|---|
-| AppDown | `up{job="app"} == 0` | 2m | scrape is 15s, so this is 8 missed scrapes: survives a restart, still pages fast for a single instance |
-| HighErrorRate | 5xx / total > 5% | 5m | 5% is above the 404 noise from scanners; 5m stops one bad request from paging |
-| HighLatencyP95 | p95 > 1s | 10m | 1s is where this service stops feeling instant; 10m covers a cold start |
-| HostDiskAlmostFull | any mount > 80% | 15m | 80% leaves room for log growth and compaction; 15m rides out a log rotation |
-| ContainerMemoryNearLimit | working set > 90% of limit | 5m | the OOM killer does not warn, and there is no time to act below 5m |
-| ContainerCpuSaturated | > 0.9 cores | 10m | informational: a busy container is not an incident unless latency follows |
+## A few decisions
 
-The error rules are easy to exercise: `for i in $(seq 1 200); do curl -s -o /dev/null localhost:8080/boom; done`
-pushes the 5xx ratio well past 5% and the Application dashboard shows it within a
-scrape interval. The `/boom` endpoint exists for exactly that and nothing else.
+**Route templates as labels.** `request.scope["route"].path` gives
+`/items/{id}`, not `/items/123`. Unmatched URLs share one label. This is the
+difference between a metrics endpoint that survives a year and one that does not.
 
-Alertmanager and Slack routing are not included; Prometheus evaluates the rules and the
-Grafana alert list shows them firing. That is the bonus item I would do first.
+**One uvicorn worker.** The container gets 0.5 CPU. A second worker would not buy
+much and would make the memory panel harder to read. In Kubernetes I scale pods
+instead.
 
-## 10. Deployment and rollback
+**EC2 and not ECS or EKS.** The task asks for an instance with an instance
+profile, and one t3.micro is the cheapest thing that satisfies it. EKS only starts
+paying off once there are several services to run.
 
-On a pull request: lint, tests with a coverage gate, image build, Trivy. The pipeline
-fails on CRITICAL and ignores unfixed ones, because a CVE with no upstream patch cannot
-be fixed by me and should not block every merge.
+**GHCR and not ECR.** A public GHCR image needs no credential on the instance, so
+the role stays at logs plus SSM. Private images would mean ECR and a token
+exchange in user data.
 
-On merge to main:
+**SSM and not SSH.** Nothing listens on 22. `AWS-RunShellScript` leaves a trail in
+CloudTrail and puts the output in the workflow log.
 
-1. build `linux/amd64` and `linux/arm64` with GitHub Actions cache, tag with the full
-   SHA and `1.0.<run number>`, push to GHCR;
-2. assume an AWS role through OIDC (no stored access keys), send `remote-deploy.sh` to
-   the instance over SSM with the new tag;
-3. the script pulls, swaps the container, waits for `/health` on the box and writes
-   `/opt/app/current_tag` and `/opt/app/previous_tag`;
-4. the runner calls `/health` from outside for 60 seconds;
-5. if any step fails, the rollback step sends `remote-deploy.sh $(cat /opt/app/previous_tag)`.
+**Retention everywhere.** Prometheus, Loki and CloudWatch all have a limit. A
+local stack that never deletes anything dies on day four.
 
-The instance never defines what "good" means; the smoke test does. Rollback is the same
-code path as deploy with an older tag, which is the point.
+## Security
 
-## 11. Security
+- No secrets in the repo. `.env` is ignored and `.env.example` only has a
+  placeholder. Compose refuses to start without `GRAFANA_ADMIN_PASSWORD`.
+- CI authenticates with OIDC, so there are no long-lived AWS keys.
+- The instance role can write to its own log group and use SSM, nothing else.
+- IMDSv2 with a hop limit of 1, so a request from inside the app cannot grab role
+  credentials.
+- Trivy fails the build on CRITICAL. Config scanning is advisory so a compose
+  quirk does not block a hotfix.
+- Kubernetes: non-root, read-only root filesystem, capabilities dropped, seccomp
+  default. The Secret is created by hand for the demo; production would use
+  External Secrets or Secrets Manager.
 
-- No secret in the repo. `.env` is gitignored, `.env.example` has a placeholder.
-  Grafana reads `GRAFANA_ADMIN_PASSWORD` from the environment and Compose refuses to
-  start (`:?`) if it is missing.
-- CI authenticates to AWS with OIDC. Required configuration: repository variables
-  `AWS_DEPLOY_ROLE_ARN`, `AWS_REGION`, `EC2_INSTANCE_ID`, `APP_URL`, plus the
-  default `GITHUB_TOKEN` with `packages: write`. No long-lived AWS keys exist.
-- Instance role allows writing to its own log group and the SSM channels. Nothing else.
-- Security group: 8080 from one CIDR, no SSH by default, all egress.
-- IMDSv2 required, hop limit 1, so SSRF inside the app cannot fetch role credentials.
-- Image runs as 10001, no shell account, no package manager install at runtime.
-- Kubernetes: non-root, read-only root filesystem, all capabilities dropped, seccomp
-  RuntimeDefault, Secret created imperatively (or by External Secrets in production).
-- Trivy gates CRITICAL in CI; config scanning runs advisory so a misconfigured compose
-  file does not block a hotfix.
+Missing on purpose: TLS (no domain in this task), WAF, private subnets, VPC flow
+logs. All real production gaps.
 
-What is missing on purpose: no WAF, no TLS termination (there is no domain in this task),
-no private subnets, no VPC flow logs. Every one of those is a real production gap.
+## What it would cost
 
-## 12. Cost if this ran in production
+One small environment in us-east-1, roughly:
 
-Rough monthly, us-east-1, one small environment:
+    t3.micro on-demand          7.60
+    8 GB gp3                    0.64
+    CloudWatch, 1 GB ingested   0.60
+    S3 state + DynamoDB lock    0.10
+    a few GB out                1.00
+    ---------------------------------
+    about 10 USD per month
 
-| Item | Estimate |
-|---|---|
-| EC2 t3.micro on-demand | $7.60 |
-| 8 GB gp3 root volume | $0.64 |
-| CloudWatch Logs, about 1 GB ingested + storage | $0.60 |
-| S3 state bucket + DynamoDB lock table | $0.10 |
-| Outbound data transfer, few GB | $1.00 |
-| **Total** | **about $10 per month** |
+The free tier covers a t3.micro for 750 hours, so a short demo is close to free.
+A prod setup with t3.small, more disk, 30 day retention and an ALB lands nearer
+30 to 35 USD, mostly the load balancer.
 
-GHCR is free for public images. A prod environment with t3.small, 20 GB disk, 30 day
-log retention and an ALB lands closer to $30 to $35 per month, mostly the load balancer.
-The free tier covers the first 750 hours of t3.micro, so a short-lived demo is close to
-zero.
+## If I had more time
 
-## 13. What I would improve with more time
-
-1. Alertmanager with Slack routing and an inhibit rule so a disk alert does not page
-   during a maintenance window.
-2. Helm chart with `values-staging.yaml` and `values-prod.yaml` instead of plain
-   manifests, plus the same dashboards as a chart sidecar.
-3. Cosign signing and an SBOM in the release workflow, and a Kyverno policy that refuses
+1. Alertmanager and a Slack route, plus an inhibit rule so a disk warning does
+   not page during a deploy.
+2. Helm chart with staging and prod values instead of plain manifests.
+3. Cosign signing and an SBOM in the release job, and a Kyverno rule that refuses
    unsigned images.
-4. Tests for `system_health.sh` with bats, including the rotation path.
-5. Deploy the monitoring stack to the cluster with kube-prometheus-stack, and add Tempo
-   so a slow request can be traced instead of guessed.
-6. Terraform: private subnets, an ALB with ACM, and a CloudWatch alarm on the p95 metric
-   that already exists.
+4. bats tests for the health script, including the rotation path.
+5. kube-prometheus-stack on the cluster and Tempo for tracing slow requests.
 
-## 14. How I used AI tools
+## Screenshots
 
-I used an AI assistant for scaffolding and review: drafting the README, the Grafana
-dashboard JSON, parts of the workflow YAML, and as a second pair of eyes on the shell
-script. I read every line, changed the parts that did not match how I wanted this to
-work, and ran everything listed in section 15 myself. The design decisions, the alert
-thresholds and the trade-offs above are mine and I can defend them; if something in
-here looks wrong to a reviewer, it is because I got it wrong, not because a model did.
-
-Two things were written by the assistant unchanged: the dashboard JSON boilerplate and
-the mermaid diagram syntax.
-
-## 15. What I actually ran
-
-| Check | Result |
-|---|---|
-| `pytest` (6 tests) | pass, 86% line coverage on app.py |
-| `ruff check app` | clean |
-| `bash -n scripts/*.sh` | both parse; shellcheck runs in CI, it is not installed on this machine |
-| YAML parse over compose, k8s, prometheus, loki, provisioning, workflows | ok |
-| `jq` over the three dashboard JSON files | ok |
-| `docker compose --profile monitoring config` | valid, with `.env` copied from `.env.example` |
-| `docker build` | ok, 36.8 MB, runs as uid 10001 |
-| `docker compose --profile monitoring up -d` | 7 containers healthy |
-| App endpoints through the composed stack | responses in section 1 |
-| Prometheus targets | app, node-exporter, cadvisor, prometheus all UP |
-| Loki ingestion | `container` and `level` labels present, tracebacks queryable |
-| `terraform fmt -check -recursive` | clean |
-| `terraform init -backend=false` + `terraform validate` (root and bootstrap) | valid |
-| minikube: apply, rollout 1.0.0 to 1.1.0, `rollout undo` back to 1.0.0 | worked, transcript in docs/kubernetes-demo.md |
-| HPA | created; `<unknown>` CPU because metrics-server is not enabled |
-| `terraform plan` and `apply` | not run: no AWS account attached to this machine |
-| GHCR push, SSM deploy, automatic rollback | not run: needs the repository variables and a live instance |
-| Trivy scan | not run: the scanner runs inside the CI image |
-
-Two things failed on the first real run and are fixed in the commit history rather than
-quietly edited: the runtime stage had `/opt/venv` on `PATH` instead of
-`/opt/venv/bin` (uvicorn not found), and cAdvisor 0.49 cannot talk to Docker Engine 29
-because its client only speaks API 1.41. Both are the kind of thing that only shows up
-when the container actually starts.
-
-## 16. Screenshots
-
-Both are from the stack above, after a few minutes of traffic that included `/boom`
-calls on purpose.
+Both from the stack above, after a few minutes of traffic that included `/boom`.
 
 ![Application overview](docs/screenshots/application.png)
 
 ![Host overview](docs/screenshots/host.png)
 
-The Containers dashboard is provisioned from the same folder but is empty on this
-machine. cAdvisor gets container names from the Docker layer store, and Docker Engine 29
-defaults to the containerd image store, which has no
-`/var/lib/docker/image/overlayfs/layerdb` for it to read. On a host with the classic
-overlay2 store the per-container panels fill in. I left the queries alone rather than
-fake a screenshot.
+The Containers dashboard is provisioned but empty on this machine. cAdvisor reads
+container names from the Docker layer store, and Docker 29 uses the containerd
+image store, which has no `/var/lib/docker/image/overlayfs/layerdb` for it. It
+fills in on a host with the classic overlay2 store. I left the queries alone
+rather than fake a screenshot.
 
-### An error spike appears on the Application dashboard. How do I find the cause?
+### An error spike shows up. Where do I look?
 
-1. Error ratio panel jumps. Note the exact minute from the graph.
-2. Look at the request rate panel to see which route carried the traffic, and whether
-   the spike matches a deploy (the version label is on the log lines).
-3. The error logs panel on the same dashboard runs
-   `{container="app", level="error"}`. Alloy already promoted `level` to a stream
-   label, so the filter is an index lookup and the panel shares the dashboard time range.
-4. In Explore, narrow further: `{container="app", level="error"} | json | status >= 500`
-   and look at `path` in the expanded log line. The JSON body carries `exception` when a
-   handler raised.
-5. Check p95 on the same view. Errors without latency usually mean a dependency or a bad
-   input; errors with latency usually mean saturation.
-6. If it lines up with a deploy, `kubectl rollout undo deployment/app` (or the release
-   workflow rollback) puts the previous tag back while the logs are still there to read.
+1. The error ratio panel tells me when it started. I note the minute.
+2. Request rate by route tells me which endpoint carried it, and whether it lines
+   up with a deploy (the log lines carry the version).
+3. The Loki panel next to the metrics is already filtered to `level="error"` and
+   to the dashboard time range. That is usually enough to spot the exception.
+4. In Explore I narrow it: `{container="app", level="error"} | json | status >= 500`
+   and read `path` and `exception` from the parsed line.
+5. p95 on the same screen separates the two usual causes: errors with normal
+   latency mean a dependency or bad input, errors with rising latency mean
+   saturation.
+6. If it started with a deploy, `kubectl rollout undo` or the workflow rollback
+   puts the previous tag back while the logs are still there.
+
+## What I ran
+
+Tests, ruff, terraform fmt and validate, the compose stack, the app endpoints, the
+Prometheus targets, Loki ingestion, the Linux script, and the Kubernetes rollout
+and rollback all ran on this machine, and the screenshots and the transcript are
+from those runs.
+
+Not run: `terraform plan` and `apply` (no AWS account here), the GHCR push and the
+SSM deploy (needs the repo variables and a live instance), and Trivy outside CI.
+The commit history has the two bugs that only turned up when things actually
+started: a `PATH` pointing at `/opt/venv` instead of `/opt/venv/bin`, and cAdvisor
+0.49 being too old for Docker Engine 29.
+
+## AI
+
+I used an AI assistant to draft parts of this README and the dashboard JSON, and
+to review the shell script. I ran everything above myself and rewrote whatever did
+not match how I wanted it to work. The thresholds and the trade-offs are mine and
+I can explain each one. If something here is wrong, it is my mistake, not a
+model's.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT.

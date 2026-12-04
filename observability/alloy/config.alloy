@@ -1,8 +1,5 @@
-// Grafana Alloy: Docker service discovery -> JSON parsing -> Loki.
-//
-// Every container's stdout is collected. For the app we parse the JSON body so
-// level / env become stream labels and path / status become structured
-// metadata (queryable but not indexed, which keeps cardinality low).
+// Alloy: every container's stdout -> Loki. The app's JSON is parsed so level
+// and env become stream labels and path/status stay queryable metadata.
 
 logging {
   level  = "info"
